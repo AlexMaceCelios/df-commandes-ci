@@ -46,3 +46,59 @@ jobs:
 
       - name: Scanner les secrets
         run: gitleaks git -v --no-banner --redact .
+
+  revue-ia:
+    if: github.event_name == 'pull_request'
+    needs:
+      - qualite
+      - secrets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Verifier le secret COPILOT_PAT
+        id: secret
+        env:
+          COPILOT_PAT: ${{ secrets.COPILOT_PAT }}
+        run: |
+          if [ -z "$COPILOT_PAT" ]; then
+            echo "revue IA sautée"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Recuperer les sources
+        if: steps.secret.outputs.available == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurer Node.js
+        if: steps.secret.outputs.available == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Installer Copilot CLI
+        if: steps.secret.outputs.available == 'true'
+        run: npm install -g @github/copilot
+
+      - name: Ecrire le diff de la pull request
+        if: steps.secret.outputs.available == 'true'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git diff "origin/$BASE_REF"...HEAD -- . ':(exclude)package-lock.json' > pr.diff
+
+      - name: Relire la pull request
+        if: steps.secret.outputs.available == 'true'
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_PAT }}
+        run: copilot -p "Relis la pull request dont le diff est dans pr.diff, selon ta consigne." --agent relecteur-pr -s --no-ask-user --allow-all-tools --deny-tool=write --deny-tool=shell --max-ai-credits 30 > revue.md
+
+      - name: Publier la revue
+        if: steps.secret.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment --body-file revue.md
